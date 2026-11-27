@@ -1,0 +1,314 @@
+<!-- DM3014 Interactive Devices, Ashley Hi 2026
+  -- Week 3 - Net Art
+  -- Assignment Example
+-->
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Sculpture As 100 Hyperlinks</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+</head>
+<body>
+<script>
+  // ------------------------------------------------------------------
+  // EDIT ME
+  // One object per hyperlink on the page:
+  //   x, y   -> where it sits on the page, in pixel coordinates
+  //   label  -> the clickable text
+  //   url    -> where it links to
+  //   w, h   -> (optional) popup window size for this link only.
+  //             leave them out and it uses defaultWidth/defaultHeight below
+  //
+  // To add a link: copy any line, change the values, add a comma.
+  // To remove a link: delete its line.
+ 
+  /*
+<complimation of dogs>
+*/
+
+let links = [
+  { x: 100, y: 100, label: "hotdog", url: "https://www.youtube.com/watch?v=lHhheCf0G1I", w: 500, h: 400 },
+  { x: 100, y: 120, label: "dawgs", url: "https://www.change.org/p/free-the-dawgs-feet" },
+  { x: 150, y: 112, label: "sausage", url: "https://i.pinimg.com/736x/42/92/f1/4292f13229c8acfc0bc2ab35282deb0c.jpg", w: 700, h: 500 },
+  { x: 210, y: 112, label: "josie", url: "https://i.pinimg.com/736x/b5/0d/8b/b50d8b6072e57ba418aafa043d6536fc.jpg", w: 100, h: 650 },
+  ];
+  // ------------------------------------------------------------------
+  
+  // popup size used for any link that doesn't set its own w/h
+  let defaultWidth = 500;
+  let defaultHeight = 600;
+
+  function setup() {
+    noCanvas(); // this page only places links, so we don't need a canvas
+    for (let i = 0; i < links.length; i++) {
+      let link = links[i];
+      let a = createA('javascript:void(0)', link.label);
+      a.position(link.x, link.y);
+      a.mousePressed(() => openPopup(link));
+    }
+  }
+
+  // opens a link in its own small popup window
+  function openPopup(link) {
+    let w = link.w || defaultWidth;
+    let h = link.h || defaultHeight;
+    window.open(
+      link.url,
+      '_blank',
+      `width=${w},height=${h},left=100,top=50,resizable=yes,scrollbars=yes`
+    );
+  }
+
+</script>
+<!-- ====================================================================
+  ADDED FEATURE (everything above this line is the original code, unchanged)
+  Bottom-right corner: generate one random link from a search word and
+  label it. The link is a random picture found by searching Openverse
+  (openverse.org, an open image search that needs no login) for the word.
+  If that search can't be reached, it falls back to a Google Images search. New links never join the base shape made by the links
+  above. Instead every 4 new links build a fresh copy of that shape (two
+  stacked on the left, two in a row on the right), and each copy lands on
+  a random spot of the page without overlapping any other shape.
+    enter  -> keep the link
+    delete -> remove a link (the one being labelled, or one you hover over)
+==================================================================== -->
+<style>
+  #pin-panel { position: fixed; right: 20px; bottom: 20px; text-align: right; line-height: 1.4; }
+  #pin-panel input {
+    font: inherit; color: #0000EE; color: LinkText;
+    border: 0; border-bottom: 1px solid currentColor; border-radius: 0;
+    background: transparent; outline: none; text-align: right; padding: 0; width: 9em;
+  }
+  .pin-draft { opacity: 0.45; }
+</style>
+<div id="pin-panel"></div>
+<script>
+(function () {
+  // EDIT ME: the words that get searched to find a random link
+  const searchWords = ["dog", "dogs", "dawg", "feet", "foot", "hotdog", "sausage", "bratwurst", "canine"];
+
+  // the pattern of the base shape, measured from the 4 original links:
+  const STACK_DY = 20;   // 2nd link sits this far below the 1st   (y: 100 -> 120)
+  const SIDE_DY = 12;    // 3rd + 4th sit this far below the 1st   (y: 112)
+  const LINK_GAP = 8;    // empty space between links in a row
+  const SHAPE_GAP = 20;  // minimum empty space kept around every shape
+  const MARGIN = 20;     // keep shapes this far from the window edges
+  const STORE = "searchLinksShapeCopies";
+
+  const panel = document.getElementById("pin-panel");
+  let baseEls = [];    // the original hyperlinks = the base shape (never touched)
+  let addedEls = [];   // the new hyperlinks, same order as `saved`
+  let saved = [];      // what gets remembered between visits
+  let spots = [];      // the random top-left corner of each shape copy
+  let draft = null;    // the link currently being labelled
+  let hovered = null;  // the added link the mouse is over
+
+  // wait until the original p5 setup() has put its links on the page
+  function start() {
+    const els = Array.from(document.querySelectorAll("body > a"));
+    if (els.length < links.length) return requestAnimationFrame(start);
+    baseEls = els.slice(0, links.length);
+    try { saved = JSON.parse(localStorage.getItem(STORE)) || []; } catch (e) { saved = []; }
+    try { spots = JSON.parse(localStorage.getItem(STORE + "Spots")) || []; } catch (e) { spots = []; }
+    saved.forEach(s => addedEls.push(makeLink(s.label, s, 0, 0)));
+    document.addEventListener("keydown", onKey);
+    layout();
+    showStart();
+  }
+
+  // ---- placement: copies of the base shape -------------------------
+  function layout() {
+    // places a shape may not touch: the base shape and the corner panel
+    const rs = baseEls.map(el => el.getBoundingClientRect());
+    const taken = [
+      { left: Math.min(...rs.map(r => r.left)), top: Math.min(...rs.map(r => r.top)),
+        right: Math.max(...rs.map(r => r.right)), bottom: Math.max(...rs.map(r => r.bottom)) },
+      { left: innerWidth - 360, top: innerHeight - 120, right: innerWidth, bottom: innerHeight }
+    ];
+    const free = (x, y, w, h) => !taken.some(r =>
+      x < r.right + SHAPE_GAP && x + w > r.left - SHAPE_GAP &&
+      y < r.bottom + SHAPE_GAP && y + h > r.top - SHAPE_GAP);
+
+    const els = draft ? addedEls.concat([draft.el]) : addedEls;
+    spots.length = Math.ceil(els.length / 4);  // one spot per shape
+    for (let i = 0; i < els.length; i += 4) {
+      const g = els.slice(i, i + 4);          // the (up to) 4 links of this shape
+      const w = g.map(el => el.offsetWidth);  // their real widths, so nothing overlaps
+      const lineH = g[0].offsetHeight;
+      const stackW = Math.max(w[0], w[1] || 0);
+      let shapeW = stackW;
+      if (g[2]) shapeW += LINK_GAP + w[2];
+      if (g[3]) shapeW += LINK_GAP + w[3];
+      const shapeH = (g[1] ? STACK_DY : g[2] ? SIDE_DY : 0) + lineH;
+
+      // a shape keeps its spot; it only gets a new random one when it has none
+      // yet, or when it grew into a neighbour or past the window edge
+      let spot = spots[i / 4];
+      if (!spot || !free(spot.x, spot.y, shapeW, shapeH) ||
+          spot.x + shapeW > innerWidth - MARGIN || spot.y + shapeH > innerHeight - MARGIN) {
+        const maxX = Math.max(MARGIN, innerWidth - MARGIN - shapeW);
+        const maxY = Math.max(MARGIN, innerHeight - MARGIN - shapeH);
+        for (let n = 0; n < 1000; n++) {
+          spot = { x: Math.round(MARGIN + Math.random() * (maxX - MARGIN)),
+                   y: Math.round(MARGIN + Math.random() * (maxY - MARGIN)) };
+          if (free(spot.x, spot.y, shapeW, shapeH)) break;
+        }
+        spots[i / 4] = spot;
+      }
+      taken.push({ left: spot.x, top: spot.y, right: spot.x + shapeW, bottom: spot.y + shapeH });
+
+      const x = spot.x, y = spot.y;
+      put(g[0], x, y);                                              // like "hotdog"
+      if (g[1]) put(g[1], x, y + STACK_DY);                         // like "dawgs"
+      if (g[2]) put(g[2], x + stackW + LINK_GAP, y + SIDE_DY);      // like "sausage"
+      if (g[3]) put(g[3], x + stackW + LINK_GAP + w[2] + LINK_GAP, y + SIDE_DY);  // like "josie"
+    }
+    try { localStorage.setItem(STORE + "Spots", JSON.stringify(spots)); } catch (e) {}
+  }
+  function put(el, x, y) {
+    el.style.left = Math.round(x) + "px";
+    el.style.top = Math.round(y) + "px";
+  }
+
+  // ---- building blocks ---------------------------------------------
+  // same kind of element the original code makes, so it looks identical
+  // `target` holds url (+ optional popup size w, h), like one line of `links`
+  function makeLink(label, target, x, y) {
+    const a = document.createElement("a");
+    a.href = "javascript:void(0)";
+    a.textContent = label;
+    a.style.position = "absolute";
+    a.style.left = x + "px";
+    a.style.top = y + "px";
+    a.addEventListener("mousedown", () => openPopup(target));
+    a.addEventListener("mouseenter", () => { hovered = a; });
+    a.addEventListener("mouseleave", () => { if (hovered === a) hovered = null; });
+    document.body.appendChild(a);
+    return a;
+  }
+  function action(text, fn) {
+    const a = document.createElement("a");
+    a.href = "javascript:void(0)";
+    a.textContent = text;
+    a.addEventListener("click", fn);
+    return a;
+  }
+  function row(...parts) {
+    const d = document.createElement("div");
+    parts.forEach(p => d.append(p, " "));
+    panel.appendChild(d);
+    return d;
+  }
+  function store() {
+    try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch (e) {}
+  }
+
+  // ---- panel -------------------------------------------------------
+  function showStart() {
+    panel.innerHTML = "";
+    row(action("add your dawgs", generate));
+    if (saved.length) row("hover a new link + delete to remove it");
+  }
+  // ---- the search ---------------------------------------------------
+  const pools = {};  // search results already fetched, per word
+  async function randomResult(word) {
+    try {
+      if (!pools[word]) {
+        const page = 1 + Math.floor(Math.random() * 10);  // a random page of results
+        const res = await fetch("https://api.openverse.org/v1/images/?page_size=20&page=" + page +
+                                "&q=" + encodeURIComponent(word));
+        const data = await res.json();
+        if (!data.results || !data.results.length) throw new Error("no results");
+        pools[word] = data.results;
+      }
+      const pick = pools[word][Math.floor(Math.random() * pools[word].length)];
+      // popup sized to the picture, at most 700 x 600
+      const scale = Math.min(700 / (pick.width || 700), 600 / (pick.height || 600), 1);
+      return { url: pick.url, w: Math.round((pick.width || 700) * scale), h: Math.round((pick.height || 600) * scale) };
+    } catch (e) {
+      // search unreachable (offline, or its daily limit was hit): link to a Google Images search instead
+      return { url: "https://www.google.com/search?udm=2&q=" + encodeURIComponent(word), w: 700, h: 600 };
+    }
+  }
+
+  let busy = false;
+  async function generate() {
+    if (busy) return;
+    busy = true;
+    panel.innerHTML = "";
+    row("searching...");
+    const word = searchWords[Math.floor(Math.random() * searchWords.length)];
+    const found = await randomResult(word);
+    busy = false;
+    draft = { label: word, url: found.url, w: found.w, h: found.h };
+    draft.el = makeLink(draft.label, draft, 0, 0);
+    draft.el.classList.add("pin-draft");
+
+    panel.innerHTML = "";
+    const shown = draft.url.replace(/^https?:\/\/(www\.)?/, "");
+    row(action(shown.length > 40 ? shown.slice(0, 40) + "..." : shown, () => openPopup(draft)));
+    const label = document.createElement("input");
+    label.type = "text";
+    label.value = draft.label;
+    label.addEventListener("input", () => {
+      draft.label = label.value;
+      draft.el.textContent = label.value || " ";
+      layout();  // the label changed width, so make room for it
+    });
+    draft.input = label;
+    row("label", label);
+    row("enter to keep, delete to remove");
+
+    layout();
+    label.focus();
+    label.select();
+  }
+
+  // ---- enter keeps, delete removes ---------------------------------
+  function onKey(e) {
+    const isDelete = e.key === "Delete" || e.key === "Backspace";
+    if (draft) {
+      if (e.key === "Enter") { e.preventDefault(); keepDraft(); }
+      // while there is still text in the label box, delete just edits the text
+      else if (isDelete && (e.target !== draft.input || draft.input.value === "")) { e.preventDefault(); dropDraft(); }
+      return;
+    }
+    if (isDelete) {
+      const target = addedEls.includes(hovered) ? hovered
+                   : addedEls.includes(document.activeElement) ? document.activeElement : null;
+      if (target) { e.preventDefault(); removeAdded(target); }
+    }
+  }
+  function keepDraft() {
+    if (!draft.label.trim()) return;  // a link needs a label to be clickable
+    draft.el.classList.remove("pin-draft");
+    addedEls.push(draft.el);
+    saved.push({ label: draft.label, url: draft.url, w: draft.w, h: draft.h });
+    store();
+    draft = null;
+    showStart();
+  }
+  function dropDraft() {
+    draft.el.remove();
+    draft = null;
+    layout();
+    showStart();
+  }
+  function removeAdded(el) {
+    const i = addedEls.indexOf(el);
+    addedEls.splice(i, 1);
+    saved.splice(i, 1);
+    el.remove();
+    hovered = null;
+    store();
+    layout();  // the links after it move up one place
+    showStart();
+  }
+
+  start();
+})();
+</script>
+</body>
+</html>
